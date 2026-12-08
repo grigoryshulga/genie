@@ -1,0 +1,52 @@
+name: Notify OpenBot on CI Failure
+
+on:
+  workflow_run:
+    workflows:
+      - "CI"
+      - "Browser tests"
+      - "Docker image"
+      - "Documentation"
+      - "Release"
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send failure webhook to OpenBot
+        env:
+          OPENBOT_WEBHOOK_URL: ${{ vars.OPENBOT_WEBHOOK_URL }}
+          OPENBOT_WEBHOOK_SECRET: ${{ secrets.OPENBOT_WEBHOOK_SECRET }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -z "$OPENBOT_WEBHOOK_URL" ] || [ -z "$OPENBOT_WEBHOOK_SECRET" ]; then
+            echo "OpenBot webhook is not configured, skipping."
+            exit 0
+          fi
+          TS=$(date +%s)
+          DELIVERY_ID="gh-${RUN_ID}-${TS}"
+          BODY=$(jq -nc \
+            --arg repo "$REPO" \
+            --arg branch "$BRANCH" \
+            --arg run_id "$RUN_ID" \
+            --arg url "$RUN_URL" \
+            --arg workflow "$WORKFLOW_NAME" \
+            --arg sha "$HEAD_SHA" \
+            '{type:"ci.failed",data:{platform:"github",repo:$repo,branch:$branch,run_id:$run_id,url:$url,workflow:$workflow,sha:$sha}}')
+          SIG=$(printf '%s.%s.%s' "$TS" "$DELIVERY_ID" "$BODY" | openssl dgst -sha256 -hmac "$OPENBOT_WEBHOOK_SECRET" -hex | awk '{print $NF}')
+          curl -fsS -X POST "$OPENBOT_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -H "x-openbot-timestamp: $TS" \
+            -H "x-openbot-delivery-id: $DELIVERY_ID" \
+            -H "x-openbot-signature: sha256=$SIG" \
+            --data-raw "$BODY"
